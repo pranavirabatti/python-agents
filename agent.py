@@ -1,36 +1,66 @@
+
+import asyncio
 import ollama
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+import sys
+import os
 
-# Our tool
-def calculator(a, b):
-    return a + b
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Ask the LLM
-response = ollama.chat(
-    model="qwen3:0.6b",
-    messages=[
-        {"role": "user", "content": "What is 20 + 30? Use a calculator."}
-    ],
-    tools=[{
-        "type": "function",
-        "function": {
-            "name": "calculator",
-            "description": "Add two numbers",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "a": {"type": "integer"},
-                    "b": {"type": "integer"}
-                },
-                "required": ["a", "b"]
-            }
-        }
-    }]
-)
+async def main():
 
-# Execute the tool if requested
-if response["message"].get("tool_calls"):
-    args = response["message"]["tool_calls"][0]["function"]["arguments"]
-    result = calculator(args["a"], args["b"])
-    print("Agent answer:", result)
-else:
-    print(response["message"]["content"])
+    # Start the MCP server
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[os.path.join(BASE_DIR, "calculator_server.py")]
+    )
+
+    async with stdio_client(server) as (read, write):
+        async with ClientSession(read, write) as session:
+
+            # Connect to MCP server
+            await session.initialize()
+
+            # Discover available tools
+            tools = await session.list_tools()
+
+            # Convert MCP tools into Ollama tool format
+            ollama_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description or "",
+                        "parameters": tool.inputSchema
+                    }
+                }
+                for tool in tools.tools
+            ]
+
+            # Ask AI
+            question = input("Ask something: ")
+
+            response = ollama.chat(
+                model="qwen3:0.6b",
+                messages=[{"role": "user", "content": question}],
+                tools=ollama_tools
+            )
+
+            # Execute requested MCP tool
+            for call in response["message"].get("tool_calls", []):
+                result = await session.call_tool(
+                    call["function"]["name"],
+                    arguments=call["function"]["arguments"]
+                )
+
+                print("Tool result:", result.content)
+
+            if not response["message"].get("tool_calls"):
+                print("AI:", response["message"]["content"])
+
+
+asyncio.run(main())
+
+
+# Ask question - Use the calculator tool to add 20 and 30.
